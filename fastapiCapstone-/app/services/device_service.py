@@ -45,8 +45,41 @@ class DeviceService:
 		logger.info("device_registered", device_id=registered_device.device_id)
 		return registered_device
 
-	def list(self) -> list[DeviceResponse]:
-		return self._repository.list_devices()
+	def list(
+		self,
+		status: DeviceStatus | None = None,
+		device_type: DeviceType | None = None,
+		search: str | None = None,
+		limit: int | None = None,
+		offset: int = 0,
+	) -> list[DeviceResponse]:
+		devices = self._repository.list_devices()
+		if status is not None:
+			devices = [device for device in devices if device.status == status]
+		if device_type is not None:
+			devices = [
+				device for device in devices if device.device_type == device_type
+			]
+		if search:
+			search_term = search.strip().casefold()
+			if search_term:
+				devices = [
+					device
+					for device in devices
+					if any(
+						search_term in value.casefold()
+						for value in (
+							device.device_id,
+							device.name,
+							str(device.ip_address),
+						)
+					)
+				]
+
+		devices.sort(key=lambda device: device.device_id)
+		if limit is not None:
+			return devices[offset : offset + limit]
+		return devices
 
 	def get_device_summary(self) -> DeviceSummary:
 		devices = self._repository.list_devices()

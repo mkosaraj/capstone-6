@@ -161,6 +161,172 @@ def test_device_events_share_request_id_and_offline_alert_is_not_duplicated(
 		datetime.fromisoformat(str(event["timestamp"]).replace("Z", "+00:00"))
 
 
+def test_registration_persists_and_supports_vite_cors(client: TestClient) -> None:
+	device = {
+		"device_id": "RTR-CORS-401",
+		"name": "  Dashboard router  ",
+		"device_type": "router",
+		"ip_address": "192.168.10.44",
+	}
+	origin = "http://localhost:5173"
+	request_id = "lab-cors-401"
+
+	preflight = client.options(
+		"/devices",
+		headers={
+			"Origin": origin,
+			"Access-Control-Request-Method": "POST",
+			"Access-Control-Request-Headers": "content-type,x-request-id",
+		},
+	)
+	assert preflight.status_code == 200
+	assert preflight.headers["access-control-allow-origin"] == origin
+	assert "POST" in preflight.headers["access-control-allow-methods"]
+	assert "x-request-id" in preflight.headers["access-control-allow-headers"].lower()
+	assert "X-Request-ID" in preflight.headers
+
+	registered = client.post(
+		"/devices",
+		json=device,
+		headers={"Origin": origin, "X-Request-ID": request_id},
+	)
+	assert registered.status_code == 201
+	assert registered.headers["X-Request-ID"] == request_id
+	assert registered.headers["access-control-allow-origin"] == origin
+	assert "X-Request-ID" in registered.headers["access-control-expose-headers"]
+	assert registered.json() == {
+		**device,
+		"name": "Dashboard router",
+		"status": "online",
+	}
+
+	retrieved = client.get(f"/devices/{device['device_id']}")
+	assert retrieved.status_code == 200
+	assert retrieved.json() == registered.json()
+
+
+@pytest.mark.parametrize(
+	("field", "value"),
+	[
+		("name", "   "),
+		("device_type", "firewall"),
+		("ip_address", "not-an-ip"),
+	],
+)
+def test_registration_rejects_invalid_fields(
+	client: TestClient, field: str, value: str
+) -> None:
+	device = {
+		"device_id": "RTR-INVALID-401",
+		"name": "Validation test router",
+		"device_type": "router",
+		"ip_address": "192.168.10.45",
+	}
+
+	response = client.post("/devices", json={**device, field: value})
+
+	assert response.status_code == 422
+	assert any(error["loc"][-1] == field for error in response.json()["detail"])
+	if field == "name":
+		assert any(
+			"name must not be blank" in error["msg"]
+			for error in response.json()["detail"]
+		)
+
+
+def test_list_devices_filters_sorts_and_paginates(client: TestClient) -> None:
+	devices = [
+		{
+			"device_id": "z-router",
+			"name": "Remote Router",
+			"device_type": "router",
+			"ip_address": "192.168.20.3",
+			"status": "online",
+		},
+		{
+			"device_id": "a-router",
+			"name": "Edge Router",
+			"device_type": "router",
+			"ip_address": "192.168.20.1",
+			"status": "offline",
+		},
+		{
+			"device_id": "m-server",
+			"name": "Core Database",
+			"device_type": "server",
+			"ip_address": "192.168.20.2",
+			"status": "offline",
+		},
+	]
+	for device in devices:
+		assert client.post("/devices", json=device).status_code == 201
+
+	all_devices = client.get("/devices")
+	assert all_devices.status_code == 200
+	assert [device["device_id"] for device in all_devices.json()] == [
+		"a-router",
+		"m-server",
+		"z-router",
+	]
+
+	filtered = client.get(
+		"/devices",
+		params={
+			"status": "offline",
+			"device_type": "router",
+			"search": "EDGE",
+		},
+		headers={"X-Request-ID": "lab-device-list-401"},
+	)
+	assert filtered.status_code == 200
+	assert filtered.headers["X-Request-ID"] == "lab-device-list-401"
+	assert [device["device_id"] for device in filtered.json()] == ["a-router"]
+
+	paged = client.get("/devices", params={"limit": 1, "offset": 1})
+	assert paged.status_code == 200
+	assert [device["device_id"] for device in paged.json()] == ["m-server"]
+
+
+def test_offset_without_limit_uses_default_page_size_and_unpaged_returns_all(
+	client: TestClient,
+) -> None:
+	from app.routes.devices import DEFAULT_PAGE_SIZE
+
+	for index in reversed(range(DEFAULT_PAGE_SIZE + 1)):
+		device = {
+			"device_id": f"page-{index:02d}",
+			"name": f"Page test device {index}",
+			"device_type": "server",
+			"ip_address": f"192.168.21.{index + 1}",
+			"status": "online",
+		}
+		assert client.post("/devices", json=device).status_code == 201
+
+	unpaged = client.get("/devices")
+	assert len(unpaged.json()) == DEFAULT_PAGE_SIZE + 1
+
+	offset_only = client.get("/devices", params={"offset": 1})
+	assert offset_only.status_code == 200
+	assert len(offset_only.json()) == DEFAULT_PAGE_SIZE
+	assert offset_only.json()[0]["device_id"] == "page-01"
+
+
+@pytest.mark.parametrize(
+	"params",
+	[
+		{"limit": 0},
+		{"limit": 101},
+		{"offset": -1},
+	],
+)
+def test_list_devices_rejects_invalid_pagination(
+	client: TestClient, params: dict[str, int]
+) -> None:
+	response = client.get("/devices", params=params)
+
+	assert response.status_code == 422
+
+
 def test_handled_errors_keep_status_codes_and_log_one_safe_warning(
 	client: TestClient, json_log_stream: StringIO
 ) -> None:

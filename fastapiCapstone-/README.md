@@ -65,7 +65,7 @@ Logging masks values for exact case-insensitive field names `password`, `token`,
 - `GET /alerts` lists offline alerts. An alert is created when an existing device changes from `online` to `offline`.
 - `GET /health` returns `{"status":"ok"}`.
 
-Device types are `router`, `switch`, or `server`; IP addresses must be IPv4. Status defaults to `online` when omitted during registration.
+`POST /devices` requires `device_id`, `name`, `device_type`, and `ip_address`. Names are trimmed and cannot be blank; device types are `router`, `switch`, or `server`; IP addresses must be IPv4. `status` defaults to `online` when omitted. For local React/Vite development, browser requests from `http://localhost:5173` and `http://127.0.0.1:5173` are allowed, and `X-Request-ID` is exposed to the frontend.
 
 ## Tests
 
